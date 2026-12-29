@@ -1,7 +1,7 @@
 <Solution>
   <Configurations>
     <Platform Name="x64" />
-    <Platform Name="x86" />
   </Configurations>
-  <Project Path="01_BuildAndLink/01_BuildAndLink.vcxproj" />
+  <Project Path="01_BuildAndLink/01_BuildAndLink.vcxproj" Id="5afdabd0-950e-42f5-91cd-21e502dfe498" />
+  <Project Path="02_PointerAndReference/02_PointerAndReference.vcxproj" Id="00e43b3d-1b04-4638-b10d-7fb36bbd3a12" />
 </Solution>
