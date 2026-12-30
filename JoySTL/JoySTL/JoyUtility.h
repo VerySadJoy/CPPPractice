@@ -45,9 +45,18 @@ namespace JoyUtility
     template <typename T> inline constexpr bool unqualified<const volatile T> = false;
     // T, T&, T&& 중 어떤 것이 들어와도 참조를 제거한 타입을 얻기
     // const, volatile 등은 제거 X
-    template <typename T> struct RemoveReference { using type = T; };
-    template <typename T> struct RemoveReference<T&> { using type = T; };
-    template <typename T> struct RemoveReference<T&&> { using type = T; };
+    template <typename T> struct RemoveReference
+    {
+        using type = T;
+    };
+    template <typename T> struct RemoveReference<T&>
+    {
+        using type = T;
+    };
+    template <typename T> struct RemoveReference<T&&>
+    {
+        using type = T;
+    };
     template <typename T> using remove_reference_t = typename RemoveReference<T>::type;
     template <typename T>
     inline constexpr bool is_lvalue_reference = false;
@@ -74,6 +83,10 @@ namespace JoyUtility
     {
         return static_cast<T&&>(value);
     }
+    // const lvalue reference는 rvalue에도 바인딩될 수 있다는 사실을 찾아냄
+    template <typename T>
+        requires is_lvalue_reference<T>
+    constexpr T&& forward(remove_reference_t<T>&&) = delete;
     // 기존 참조를 제거하고 무조건 rvalue reference로 변환
     // 실제로 객체를 이동시키는 함수는 아님! 충격 반전!
     // 이동 생성자나 이동 대입 연산자가 호출될 기회를 만들어줄 뿐

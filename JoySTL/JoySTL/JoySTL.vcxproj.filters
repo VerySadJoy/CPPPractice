@@ -38,5 +38,13 @@
     <ClInclude Include="JoyContract.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="JoyStringView.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <Midl Include="JoyStringView.inl">
+      <Filter>소스 파일</Filter>
+    </Midl>
   </ItemGroup>
 </Project>

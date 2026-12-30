@@ -1,32 +1,37 @@
-#pragma once
+#include <iostream>
 
-// 객체(Object-> GameObject/Actor/Entity) 지향.
-// -> 1층 오브젝트 책(조용호).
-// 객체: 데이터와 함수를 묶은 것.
-// 소프트웨어는 어떤 문제를 해결하기 위함.
-// 큰 문제를 절차로 나눠서 잘게 나뉜 절차를 해결함(C언어).
-
-// 엄청 큰 문제를 여러 덩어리로 나누고,
-// 여러 덩어리(객체)가 서로 협력(소통)해서 해결.
-// 객체지향에서 가장 기본적인 것이 무엇인가요? 답: 메시지.
-// 메시지: 공개 메소드(함수).
-// 원칙: 공개가 필요한 것만 공개.
-// 요청된 메시지를 구현하는 구체적 방법이 메소드(private 함수).
-// 요청을 처리하기 위해서 필요한 데이터를 선언.(공개할 필요 없음).
-// 데이터는 감추고, 필요한 정도만 공개한다.
-
-// 2차원 벡터 클래스.
-class Vector2
+struct Vector2
 {
-public:
-	float x = 0.0f;
-	float y = 0.0f;
+    float x = 0.0f;
+    float y = 0.0f;
 
-	// 생성자.
-	Vector2(float x = 0.0f, float y = 0.0f);
-	~Vector2() = default;
+    // 복합 대입은 멤버로: 왼쪽 객체를 바꾸고 자신을 반환
+    Vector2& operator+=(const Vector2& other)
+    {
+        x += other.x;
+        y += other.y;
+        return *this;
+    }
 
-	// 덧셈 연산자 오버로딩.
-	// 덧셈은 2항 연산자.
-	Vector2 operator+(const Vector2& other);
+    // ==는 C++20에서 컴파일러가 멤버별 비교로 만들어 준다
+    bool operator==(const Vector2&) const = default;
 };
+
+// 이항 산술은 비멤버로: += 를 재사용, 양쪽 피연산자를 대칭으로 다룬다
+Vector2 operator+(Vector2 left, const Vector2& right)
+{
+    left += right;
+    return left;
+}
+
+// 왼쪽이 Vector2가 아니므로 반드시 비멤버
+Vector2 operator*(float scalar, const Vector2& v)
+{
+    return { scalar * v.x, scalar * v.y };
+}
+
+// 왼쪽이 std::ostream이므로 비멤버. private 멤버가 필요하면 friend로 선언
+std::ostream& operator<<(std::ostream& os, const Vector2& v)
+{
+    return os << '(' << v.x << ", " << v.y << ')';
+}

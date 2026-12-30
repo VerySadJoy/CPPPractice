@@ -162,8 +162,12 @@
   <ItemGroup>
     <ClInclude Include="JoyContract.h" />
     <ClInclude Include="JoyString.h" />
+    <ClInclude Include="JoyStringView.h" />
     <ClInclude Include="JoyUtility.h" />
     <ClInclude Include="JoyVector.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Midl Include="JoyStringView.inl" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

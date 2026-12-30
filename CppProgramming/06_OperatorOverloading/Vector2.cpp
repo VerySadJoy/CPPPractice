@@ -1,17 +1,37 @@
-#include "Vector2.h"
-#include <ostream>
-Vector2::Vector2(float x, float y)
-	: x(x), y(y)
+#include <iostream>
+
+struct Vector2
 {
+    float x = 0.0f;
+    float y = 0.0f;
+
+    // 복합 대입은 멤버로: 왼쪽 객체를 바꾸고 자신을 반환
+    Vector2& operator+=(const Vector2& other)
+    {
+        x += other.x;
+        y += other.y;
+        return *this;
+    }
+
+    // ==는 C++20에서 컴파일러가 멤버별 비교로 만들어 준다
+    bool operator==(const Vector2&) const = default;
+};
+
+// 이항 산술은 비멤버로: += 를 재사용, 양쪽 피연산자를 대칭으로 다룬다
+Vector2 operator+(Vector2 left, const Vector2& right)
+{
+    left += right;
+    return left;
 }
 
-Vector2 Vector2::operator+(const Vector2& other)
+// 왼쪽이 Vector2가 아니므로 반드시 비멤버
+Vector2 operator*(float scalar, const Vector2& v)
 {
-	return Vector2(x + other.x, y + other.y);
+    return { scalar * v.x, scalar * v.y };
 }
-// Vector2를 std::cout << 에서 출력 가능하도록 연산자 오버로딩.
-std::ostream& operator<<(std::ostream& os, const Vector2& vector)
+
+// 왼쪽이 std::ostream이므로 비멤버. private 멤버가 필요하면 friend로 선언
+std::ostream& operator<<(std::ostream& os, const Vector2& v)
 {
-	os << "(" << vector.x << ", " << vector.y << ")";
-	return os;
+    return os << '(' << v.x << ", " << v.y << ')';
 }
