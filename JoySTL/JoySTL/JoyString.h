@@ -42,6 +42,9 @@ private:
     static int compare_bytes(const_pointer a, size_type an, const_pointer b, size_type bn) noexcept;
     bool aliases(const_pointer source) const noexcept;
 
+    // 불변식 체크용 분탕을 치는 호출부는 죽이겠어
+    void check_invariant() const noexcept;
+
 public:
     JoyString() noexcept = default;
     JoyString(const_pointer str);
@@ -51,9 +54,9 @@ public:
     JoyString(JoyString&& other) noexcept;
     ~JoyString() noexcept;
 
-    JoyString& operator=(const JoyString& other) noexcept;
+    JoyString& operator=(const JoyString& other);
     JoyString& operator=(JoyString&& other) noexcept;
-    JoyString& operator=(const_pointer str) noexcept;
+    JoyString& operator=(const_pointer str);
     JoyString& operator=(char value) noexcept;
 
     reference operator[](size_type index) noexcept;

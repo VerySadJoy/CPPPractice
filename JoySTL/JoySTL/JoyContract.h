@@ -3,6 +3,8 @@
 
 namespace JoyUtility
 {
+    // 범죄자의 범죄 종류 모음집
+    // 범죄를 규정함
     struct Criminal
     {
     protected:
@@ -69,6 +71,9 @@ namespace JoyUtility
         // 꿈을 포기하고 죽어줘.
         [[noreturn]] inline void die() noexcept
         {
+            // 컴파일러 종속적이라 취소
+            // 매크로도 쓰기 싫음
+            // __builtin_trap();
             void (* volatile badBoy)() = nullptr;
 
             badBoy();
@@ -83,6 +88,8 @@ namespace JoyUtility
             // 계약을 위반한 이들에게 죽음을...
             // 죄형법정주의를 지원하소서
             volatile int doNotOptimizeThisLoopPleaseCompiler = 0;
+
+            // 두 번의 사형을 피했으면 무기징역
             while (true)
             {
                 (void)doNotOptimizeThisLoopPleaseCompiler;

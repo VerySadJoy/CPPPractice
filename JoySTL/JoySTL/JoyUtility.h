@@ -3,9 +3,15 @@
 
 #include "JoyContract.h"
 
+// 오직 C++ 20과 64비트에서만 작동할 예정
+
 namespace JoyUtility
 {
     using size_type = decltype(sizeof(0));
+
+    // 죽어! 32비트 환경은 죽어!
+    static_assert(sizeof(void*) == 8, "Die! Die! Die! Your OS Bad! Die! Die! Die!");
+    static_assert(sizeof(size_type) >= sizeof(void*));
 
     // 표준 placement new와 구별하기 위한 친구
     // 아무런 데이터를 저장하지 않고 오버로드 구분에만 사용!
@@ -223,7 +229,7 @@ namespace JoyUtility
     // 정렬이 맞는지, 기존 객체의 수명이 끝났는지는 검사 x
     // 그것까지는 호출자가 알아서 책임 ㄱㄱ 호출자도 스스로 인생에 대해 책임지는 법을 배워야함
     template <typename T, typename... Args>
-        requires Constructible<T, Args...>
+        requires (unqualified<T>&& Constructible<T, Args...>)
     T* construct_at(T* ptr, Args&&... args)
     {
         require<NullPointer>(ptr != nullptr);
@@ -233,6 +239,7 @@ namespace JoyUtility
 
     // 메모리를 해제하지 않고 객체의 수명만 종료
     // 생성과 메모리 할당을 분리했으므로 소멸과 메모리 해제도 분리
+    // const 객체의 소멸자를 호출하는 것이 가능하므로 construct_at이랑 동일한 제약은 필요 없어보임
     template <NothrowDestructible T>
     void destroy_at(T* ptr) noexcept
     {
