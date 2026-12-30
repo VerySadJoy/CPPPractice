@@ -1,37 +1,44 @@
 #include "Player.h"
 #include <iostream>
 
-Player::Player(const char* name, int level) : name(name), level(level)
+Player::Player(std::string name, int hp) : name(name), health(hp), weapon(nullptr)
 {
-	this->name = new char[strlen(name) + 1];
-	this->name = const_cast<char*>(name);
-	std::cout << name << " Init\n";
 }
 
 Player::~Player()
 {
-	if (name)
+    if (weapon)
+    {
+        weapon->master = nullptr;
+    }
+}
+
+void Player::Attack(Player& player) const
+{
+	if (!weapon)
 	{
-		delete[] name;
+		std::cout << name << " has no weapon\n";
+		return;
 	}
-	std::cout << name << " Die\n";
+	std::cout << name << " uses " << weapon->name << " Attack\n" << player.name << " HP ";
+	player.health.SetHP(player.health.GetHP() - weapon->damage);
 }
 
-Player::Player(const Player& other) : name(other.name), level(other.level)
+void Player::Equip(Weapon& weapon)
 {
-	std::cout << name << " Copy\n";
-}
+    if (this->weapon == &weapon)
+    {
+        return;
+    }
+    if (this->weapon)
+    {
+        this->weapon->master = nullptr;
+    }
+    if (weapon.master)
+    {
+        weapon.master->weapon = nullptr;
+    }
 
-Player& Player::operator=(const Player& other)
-{
-	std::cout << name << " Assign\n";
-	this->name = name;
-	this->level = level;
-
-	return *this;
-}
-
-void Player::Print()
-{
-	std::cout << "이름: " << name << " | 레벨: " << level << "\n";
+    this->weapon = &weapon;
+    weapon.master = this;
 }
