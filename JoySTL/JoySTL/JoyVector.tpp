@@ -10,15 +10,8 @@
 // 인덱스: [ 0 ][ 1 ][ 2 ] | [ 3 ][ 4 ] | [ 5 ][ 6 ][ 7 ][ 8 ][ 9 ]
 // 구역: < -- - Prefix---> | <--Middle--> | <--------Suffix-------->
 template <JoyVectorBoy T>
-struct JoyVector<T>::Buffer
+struct JoyVector<T>::Buffer : Storage
 {
-    // new unsigned char[...]로 OS에서 할당받은 원시 메모리의 진짜 시작 주소
-    // 나중에 delete[] storage로 메모리를 반납할 때는 반드시 OS가 처음 내어준 정확한 주소를 넘겨줘야 하기 때문 (쓰레기 같은 언어!)
-    unsigned char* storage = nullptr;
-
-    // T 타입 객체들이 실제로 저장될 논리적 시작 주소
-    // 타입 T가 메모리 정렬(Alignment, 예: 16바이트 단위 배치)을 까다롭게 요구할 경우,
-    // storage 주소에서 몇 바이트 뒤로 밀어서 정렬을 맞춘 주소를 data로 사용
     pointer data = nullptr;
 
     // 새로 할당받은 버퍼가 담을 수 있는 최대 원소 개수입니다.
@@ -35,16 +28,18 @@ struct JoyVector<T>::Buffer
     // JoyVector::allocate(cap, data)를 호출해 메모리를 확보
     explicit Buffer(size_type newCapcity, size_type middle = 0) : capacity(newCapcity), middle_begin(middle)
     {
-        storage = JoyVector::allocate(newCapcity, data);
+        unsigned char* address = JoyVector::allocate(newCapcity, data);
+        if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+        {
+            this->storage = address;
+        }
     }
 
     // 소멸자! 이얏호우! 죽어!
     ~Buffer() noexcept
     {
-        // 모든 작업이 성공해서 JoyVector가 이 버퍼의 소유권을 압수해서
-        // 외부에서 storage = nullptr로 만들어 둔 경우
-        // 이 경우 소멸자는 아무것도 지우지 않고 조용히 종료
-        if (!storage)
+        // 소유권을 넘긴 버퍼는 정리할 필요 없음
+        if (!data)
         {
             return;
         }
@@ -59,7 +54,7 @@ struct JoyVector<T>::Buffer
         JoyUtility::destroy_n(data + middle_begin, middle_count);
 
         // 객체들의 소멸자 호출이 모두 끝났으므로, 빌려온 메모리를 다시 주인님께 최종 반납
-        delete[] storage;
+        delete[] this->raw(data);
     }
 
     // 이 버퍼 객체를 복사하거나 대입하는 것은 불법
@@ -80,6 +75,26 @@ struct JoyVector<T>::Buffer
         // 다음 호출 시 data + 1에 만듬
         JoyUtility::construct_at(data + prefix_count, JoyUtility::forward<Args>(args)...);
         ++prefix_count;
+    }
+
+    void copy_prefix(const_pointer source, size_type count)
+    {
+        if constexpr (JoyUtility::Arithmetic<T>)
+        {
+            // 기본형은 복사 도중 예외가 없어서 마지막에 한 번만 기록함
+            for (size_type i = 0; i < count; ++i)
+            {
+                ::new (JoyUtility::Placement{}, data + i) T(source[i]);
+            }
+            prefix_count = count;
+        }
+        else
+        {
+            for (size_type i = 0; i < count; ++i)
+            {
+                prefix(source[i]);
+            }
+        }
     }
 
     template <typename... Args>
@@ -156,32 +171,51 @@ auto JoyVector<T>::allocate(size_type capacity, pointer& data) -> unsigned char*
         return storage;
     }
 }
+template <JoyVectorBoy T>
+void JoyVector<T>::check_invariant() const noexcept
+{
+    JoyUtility::require<JoyUtility::InvariantViolation>(_size <= _capacity && _capacity <= max_size());
+    JoyUtility::require<JoyUtility::InvariantViolation>((_data == nullptr) == (_capacity == 0));
+    const size_type address = reinterpret_cast<size_type>(_data);
+    JoyUtility::require<JoyUtility::InvariantViolation>(!_capacity || address % alignof(T) == 0);
+    if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+    {
+        JoyUtility::require<JoyUtility::InvariantViolation>((this->storage == nullptr) == (_capacity == 0));
+        // 정렬 때문에 밀린 주소도 처음 할당한 패딩 안에 있어야 함
+        const size_type base = reinterpret_cast<size_type>(this->storage);
+        JoyUtility::require<JoyUtility::InvariantViolation>(address >= base && address - base < alignof(T));
+    }
+}
 // 전입신고
 // reallocate나 insert 같은 작업이 100% 성공했을 때만 마지막에 호출되는 마무리 함수
 template <JoyVectorBoy T>
 void JoyVector<T>::commit(Buffer& buffer, size_type new_size) noexcept
 {
+    check_invariant();
     JoyUtility::require<JoyUtility::InvariantViolation>(new_size <= buffer.capacity);
     JoyUtility::require<JoyUtility::InvariantViolation>(new_size == buffer.prefix_count + buffer.middle_count + buffer.suffix_count);
 
     // 틀딱 객체들을 파괴하고 틀딱 메모리를 반납
     JoyUtility::destroy_n(_data, _size);
-    delete[] _storage;
+    delete[] this->raw(_data);
 
     // 벡터의 멤버 변수들이 buffer가 새로 만든 메모리와 크기를 가리키도록 교체
-    _storage = buffer.storage;
+    if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+    {
+        this->storage = buffer.storage;
+    }
     _data = buffer.data;
     _size = new_size;
     _capacity = buffer.capacity;
 
-    // buffer의 storage를 비움
-    // 함수가 끝나고 소멸자가 실행될 때 아니 주인이 바꼈다고! 으아아악! 해서 새 메모리를 숙청하는 참사를 막음
-    buffer.storage = nullptr;
+    buffer.data = nullptr;
+    check_invariant();
 }
 // 더 큰 집으로 이사!
 template <JoyVectorBoy T>
 void JoyVector<T>::reallocate(size_type new_capacity)
 {
+    check_invariant();
     JoyUtility::require<JoyUtility::InvariantViolation>(new_capacity >= _size);
 
     JoyUtility::require<JoyUtility::LengthError>(new_capacity <= max_size());
@@ -201,9 +235,16 @@ void JoyVector<T>::reallocate(size_type new_capacity)
     // 방금 옮기던 새 객체들과 새 메모리를 처형하고 기존 _data는 보존됨
     // 라고 생각했으나 복사할 수 없고 이동 생성자가 예외를 던질 수 있는 타입에서는 예외가 발생함
     // 괜찮음 그거까지는 보장안해줘도 됨
-    for (size_type i = 0; i < _size; ++i)
+    if constexpr (JoyUtility::Arithmetic<T>)
     {
-        buffer.prefix(JoyUtility::move_if_noexcept(_data[i]));
+        buffer.copy_prefix(_data, _size);
+    }
+    else
+    {
+        for (size_type i = 0; i < _size; ++i)
+        {
+            buffer.prefix(JoyUtility::move_if_noexcept(_data[i]));
+        }
     }
 
     // 모든 원소가 무사히 새 버퍼로 넘어갔다면, 이제 기존 집을 허물고 새 집으로 주소를 바꿈
@@ -225,7 +266,7 @@ auto JoyVector<T>::growth_for(size_type minimum) const noexcept -> size_type
 
 // 아무 데이터도 없는 빈 벡터 생성자
 template <JoyVectorBoy T>
-JoyVector<T>::JoyVector() noexcept : _storage(nullptr), _data(nullptr), _size(0), _capacity(0)
+JoyVector<T>::JoyVector() noexcept : _data(nullptr), _size(0), _capacity(0)
 {
 }
 // 크기 지정 기본 초기화 생성자
@@ -270,28 +311,30 @@ JoyVector<T>::~JoyVector() noexcept
     JoyUtility::destroy_n(_data, _size);
 
     // 주인님에게 원시 메모리 반납
-    delete[] _storage;
+    delete[] this->raw(_data);
 }
 // 복사 생성자
-// other._capacity만큼 똑같이 공간을 확보한 뒤, other의 원소들을 하나씩 복사해 넣고 commit
+// 복사본에선 원본이 비워둔 공간까지 할당할 필요 없음
 template <JoyVectorBoy T>
 JoyVector<T>::JoyVector(const JoyVector& other) requires JoyUtility::CopyConstructible<T> : JoyVector()
 {
-    Buffer buffer(other._capacity);
+    other.check_invariant();
+    Buffer buffer(other._size);
 
-    for (size_type i = 0; i < other._size; ++i)
-    {
-        buffer.prefix(other[i]);
-    }
+    buffer.copy_prefix(other._data, other._size);
 
     commit(buffer, other._size);
 }
 // 이동 생성자
 // 벡터의 자원을 복사 없이 통째로 뺏어오는 괴도 루팡식 생성자
 template <JoyVectorBoy T>
-JoyVector<T>::JoyVector(JoyVector&& other) noexcept : _storage(other._storage), _data(other._data), _size(other._size), _capacity(other._capacity)
+JoyVector<T>::JoyVector(JoyVector&& other) noexcept : _data(other._data), _size(other._size), _capacity(other._capacity)
 {
-    other._storage = nullptr;
+    if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+    {
+        this->storage = other.storage;
+        other.storage = nullptr;
+    }
     other._data = nullptr;
     other._size = 0;
     other._capacity = 0;
@@ -304,14 +347,38 @@ JoyVector<T>::JoyVector(JoyVector&& other) noexcept : _storage(other._storage), 
 // --------------------------------------------------------- 대입 연산자 코드 시작 ---------------------------------------------------------
 
 // 복사 대입 연산자
-// 직접 내 메모리를 지우고 새로 채우는 위험한 수작업 대신
-// 완성된 임시 객체를 먼저 만든 뒤 포인터만 swap
-// 옛날 것은 temp가 죽을 때 알아서 치우게 만들기
 template <JoyVectorBoy T>
 auto JoyVector<T>::operator=(const JoyVector& other) -> JoyVector& requires JoyUtility::CopyConstructible<T>
 {
     if (this != &other)
     {
+        check_invariant();
+        other.check_invariant();
+
+        // 복사 중 예외가 나지 않을 때만 기존 원소를 덮어씀
+        if constexpr (JoyUtility::NothrowCopyConstructible<T> && JoyUtility::NothrowCopyAssignable<T>)
+        {
+            if (other._size <= _capacity)
+            {
+                const_pointer source = other._data;
+                const size_type common = JoyUtility::min(_size, other._size);
+                for (size_type i = 0; i < common; ++i)
+                {
+                    _data[i] = source[i];
+                }
+                for (size_type i = common; i < other._size; ++i)
+                {
+                    JoyUtility::construct_at(_data + i, source[i]);
+                }
+                if (_size > common)
+                {
+                    JoyUtility::destroy_n(_data + common, _size - common);
+                }
+                _size = other._size;
+                return *this;
+            }
+        }
+
         JoyVector temp(other);
         swap(temp);
     }
@@ -452,6 +519,7 @@ void JoyVector<T>::shrink_to_fit()
 template <JoyVectorBoy T>
 void JoyVector<T>::clear() noexcept
 {
+    check_invariant();
     JoyUtility::destroy_n(_data, _size);
     _size = 0;
 }
@@ -491,6 +559,7 @@ template <typename... Args>
     requires JoyUtility::Constructible<T, Args...>
 auto JoyVector<T>::emplace_back(Args&&... args) -> reference
 {
+    check_invariant();
     JoyUtility::require<JoyUtility::LengthError>(_size < max_size());
 
     // 공간이 꽉 찼을 때
@@ -528,6 +597,7 @@ void JoyVector<T>::push_back(T&& value) requires JoyUtility::MoveConstructible<T
 template <JoyVectorBoy T>
 void JoyVector<T>::pop_back() noexcept
 {
+    check_invariant();
     JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
     // capacity가 줄어들진 않음
     JoyUtility::destroy_at(_data + --_size);
@@ -538,21 +608,22 @@ template <typename... Args>
     requires JoyUtility::Constructible<T, Args...>
 auto JoyVector<T>::emplace(size_type index, Args&&... args) -> reference
 {
-    JoyUtility::require<JoyUtility::OutOfRange>(index <= _size);
-    JoyUtility::require<JoyUtility::LengthError>(_size < max_size());
-
     if (index == _size)
     {
         return emplace_back(JoyUtility::forward<Args>(args)...);
     }
+
+    check_invariant();
+    JoyUtility::require<JoyUtility::OutOfRange>(index < _size);
+    JoyUtility::require<JoyUtility::LengthError>(_size < max_size());
 
     if (_size == _capacity)
     {
         return grow_insert(index, growth_for(_size + 1), JoyUtility::forward<Args>(args)...);
     }
 
-    // 여유 공간이 있고, 대입이 가능한 경우
-    if constexpr (JoyUtility::CopyAssignable<T> || JoyUtility::MoveAssignable<T>)
+    // 복사 가능한 타입은 대입 실패로 원본이 바뀌는 경로를 피함
+    if constexpr (JoyUtility::NothrowAssignable<T> || (!JoyUtility::CopyConstructible<T> && JoyUtility::MoveAssignable<T>))
     {
         // 벡터 내부에 이미 있는 원소를 참조해서 삽입하는 아까 설명한 그 케이스때매 또 temp를 만들고... 이하 생략
         T temp(JoyUtility::forward<Args>(args)...);
@@ -584,7 +655,19 @@ auto JoyVector<T>::emplace(size_type index, Args&&... args) -> reference
         ++_size;
         return _data[index];
     }
-    // 여유 공간은 있지만, 대입이 안되는 경우
+    else if constexpr (noexcept(T(JoyUtility::move_if_noexcept(_data[0]))))
+    {
+        // 생성이 실패할 수 있는 temp부터 만들어야 중간에 빈칸이 안 남음
+        T temp(JoyUtility::forward<Args>(args)...);
+        for (size_type i = _size; i > index; --i)
+        {
+            JoyUtility::construct_at(_data + i, JoyUtility::move_if_noexcept(_data[i - 1]));
+            JoyUtility::destroy_at(_data + i - 1);
+        }
+        JoyUtility::construct_at(_data + index, JoyUtility::move_if_noexcept(temp));
+        ++_size;
+        return _data[index];
+    }
     else
     {
         // 현재 용량 그대로 새 Buffer를 만들어 prefix / middle / suffix에 생성자로만 조립한 뒤 통째로 교체
@@ -608,6 +691,7 @@ void JoyVector<T>::insert(size_type index, T&& value) requires JoyUtility::MoveC
 template <JoyVectorBoy T>
 void JoyVector<T>::erase(size_type index)
 {
+    check_invariant();
     JoyUtility::require<JoyUtility::OutOfRange>(index < _size);
 
     // 지우려는 원소가 맨 마지막 원소면 걍 pop이랑 다를 바가 없음
@@ -618,8 +702,8 @@ void JoyVector<T>::erase(size_type index)
         return;
     }
 
-    // 대입이 가능한 경우
-    if constexpr (JoyUtility::CopyAssignable<T> || JoyUtility::MoveAssignable<T>)
+    // 삽입과 같은 기준으로 원본을 보존함
+    if constexpr (JoyUtility::NothrowAssignable<T> || (!JoyUtility::CopyConstructible<T> && JoyUtility::MoveAssignable<T>))
     {
         // 삭제할 인덱스부터 앞에서부터 뒤로 순서대로 진행
         for (size_type i = index; i < _size - 1; ++i)
@@ -628,8 +712,17 @@ void JoyVector<T>::erase(size_type index)
         }
         pop_back();
     }
-    // 대입이 불가능한 경우
-    // 아 대충 새 버퍼 만들고 어쩌구 비슷함 다 걍 emplace 참고하셈 대충 비스무리함
+    else if constexpr (noexcept(T(JoyUtility::move_if_noexcept(_data[0]))))
+    {
+        // 예외 없이 빈칸을 채울 수 있으면 새 버퍼가 필요 없음
+        JoyUtility::destroy_at(_data + index);
+        for (size_type i = index + 1; i < _size; ++i)
+        {
+            JoyUtility::construct_at(_data + i - 1, JoyUtility::move_if_noexcept(_data[i]));
+            JoyUtility::destroy_at(_data + i);
+        }
+        --_size;
+    }
     else
     {
         Buffer buffer(_capacity);
@@ -650,6 +743,7 @@ template <JoyVectorBoy T>
 template <typename... Args>
 void JoyVector<T>::grow_resize(size_type new_size, const Args&... args)
 {
+    check_invariant();
     JoyUtility::require<JoyUtility::LengthError>(new_size <= max_size());
 
     // 크기를 줄이거나 유지할 때
@@ -725,7 +819,12 @@ void JoyVector<T>::resize(size_type new_size, const_reference value) requires Jo
 template <JoyVectorBoy T>
 void JoyVector<T>::swap(JoyVector& other) noexcept
 {
-    JoyUtility::swap(_storage, other._storage);
+    check_invariant();
+    other.check_invariant();
+    if constexpr (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)
+    {
+        JoyUtility::swap(this->storage, other.storage);
+    }
     JoyUtility::swap(_data, other._data);
     JoyUtility::swap(_size, other._size);
     JoyUtility::swap(_capacity, other._capacity);

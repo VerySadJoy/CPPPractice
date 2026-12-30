@@ -7,12 +7,12 @@
 
 inline constexpr auto JoyStringView::c_length(const_pointer str) noexcept -> size_type
 {
-    verify<JoyUtility::NullPointer>(str != nullptr);
+    JoyUtility::require<JoyUtility::NullPointer>(str != nullptr);
 
     size_type count = 0;
     while (str[count] != '\0')
     {
-        verify<JoyUtility::LengthError>(count < max_size());
+        JoyUtility::require<JoyUtility::LengthError>(count < max_size());
         ++count;
     }
 
@@ -54,8 +54,8 @@ inline constexpr JoyStringView::JoyStringView(const_pointer str) noexcept : JoyS
 }
 inline constexpr JoyStringView::JoyStringView(const_pointer str, size_type count) noexcept : _data(str), _size(count)
 {
-    verify<JoyUtility::NullPointer>(str != nullptr || count == 0);
-    verify<JoyUtility::LengthError>(count <= max_size());
+    JoyUtility::require<JoyUtility::NullPointer>(str != nullptr || count == 0);
+    JoyUtility::require<JoyUtility::LengthError>(count <= max_size());
 
     // count를 직접 받은 경우 널 종료 문자를 탐색 X
     // 호출자가 count개의 문자를 읽을 수 있는 유효한 범위를 전달 해야함
@@ -74,7 +74,7 @@ inline JoyStringView::JoyStringView(const JoyString& str) noexcept : JoyStringVi
 
 inline constexpr auto JoyStringView::operator[](size_type index) const noexcept -> const_reference
 {
-    verify<JoyUtility::OutOfRange>(index < _size);
+    JoyUtility::require<JoyUtility::OutOfRange>(index < _size);
     return _data[index];
 }
 inline constexpr auto JoyStringView::at(size_type index) const noexcept -> const_reference
@@ -83,12 +83,12 @@ inline constexpr auto JoyStringView::at(size_type index) const noexcept -> const
 }
 inline constexpr auto JoyStringView::front() const noexcept -> const_reference
 {
-    verify<JoyUtility::EmptyContainer>(!empty());
+    JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
     return _data[0];
 }
 inline constexpr auto JoyStringView::back() const noexcept -> const_reference
 {
-    verify<JoyUtility::EmptyContainer>(!empty());
+    JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
     return _data[_size - 1];
 }
 inline constexpr auto JoyStringView::data() const noexcept -> const_pointer
@@ -116,14 +116,14 @@ inline constexpr bool JoyStringView::empty() const noexcept
 
 inline constexpr void JoyStringView::remove_prefix(size_type count) noexcept
 {
-    verify<JoyUtility::OutOfRange>(count <= _size);
+    JoyUtility::require<JoyUtility::OutOfRange>(count <= _size);
 
     _data = offset(count);
     _size -= count;
 }
 inline constexpr void JoyStringView::remove_suffix(size_type count) noexcept
 {
-    verify<JoyUtility::OutOfRange>(count <= _size);
+    JoyUtility::require<JoyUtility::OutOfRange>(count <= _size);
     _size -= count;
 }
 inline constexpr void JoyStringView::swap(JoyStringView& other) noexcept
@@ -136,7 +136,7 @@ inline constexpr void JoyStringView::swap(JoyStringView& other) noexcept
 }
 inline constexpr JoyStringView JoyStringView::substr(size_type index, size_type count) const noexcept
 {
-    verify<JoyUtility::OutOfRange>(index <= _size);
+    JoyUtility::require<JoyUtility::OutOfRange>(index <= _size);
 
     // 기존 JoyString::substr()와 달리 메모리를 만들 필요가 없다.
     // 부분 문자열이 아무리 길어도 주소와 길이만 반환하므로 O(1).
@@ -144,10 +144,10 @@ inline constexpr JoyStringView JoyStringView::substr(size_type index, size_type 
 }
 inline constexpr auto JoyStringView::copy(char* dest, size_type count, size_type index) const noexcept -> size_type
 {
-    verify<JoyUtility::OutOfRange>(index <= _size);
+    JoyUtility::require<JoyUtility::OutOfRange>(index <= _size);
 
     const size_type copied = JoyUtility::min(count, _size - index);
-    verify<JoyUtility::NullPointer>(dest != nullptr || copied == 0);
+    JoyUtility::require<JoyUtility::NullPointer>(dest != nullptr || copied == 0);
 
     if (!copied)
     {
@@ -192,6 +192,15 @@ inline constexpr auto JoyStringView::copy(char* dest, size_type count, size_type
     // 널 종료 문자를 추가하지 않는다. 목적지의 수용 공간은 호출자 책임.
     return copied;
 }
+// 상수 평가가 필요 없는 호출은 주소 차이로 중첩을 바로 판별함
+inline auto JoyStringView::copy_runtime(char* dest, size_type count, size_type index) const noexcept -> size_type
+{
+    JoyUtility::require<JoyUtility::OutOfRange>(index <= _size);
+    const size_type copied = JoyUtility::min(count, _size - index);
+    JoyUtility::require<JoyUtility::NullPointer>(dest != nullptr || copied == 0);
+    JoyUtility::move_bytes(dest, offset(index), copied);
+    return copied;
+}
 
 // --------------------------------------------------------- 관찰 범위 수정 시작 끝 ---------------------------------------------------------
 
@@ -201,28 +210,7 @@ inline constexpr auto JoyStringView::copy(char* dest, size_type count, size_type
 
 inline constexpr auto JoyStringView::find(JoyStringView needle, size_type index) const noexcept -> size_type
 {
-    // 검색할 수 없는 위치는 계약 위반이 아니라 검색 실패.
-    if (index > _size || needle._size > _size - index)
-    {
-        return npos;
-    }
-
-    // 빈 needle은 유효한 검색 시작 위치에서 즉시 발견된 것으로 취급한다.
-    if (needle.empty())
-    {
-        return index;
-    }
-
-    const size_type last = _size - needle._size;
-    for (size_type i = index; i <= last; ++i)
-    {
-        if (compare_bytes(_data + i, needle._size, needle._data, needle._size) == 0)
-        {
-            return i;
-        }
-    }
-
-    return npos;
+    return JoyUtility::find_bytes(_data, _size, needle._data, needle._size, index);
 }
 inline constexpr auto JoyStringView::find(char value, size_type index) const noexcept -> size_type
 {
@@ -234,32 +222,7 @@ inline constexpr auto JoyStringView::find(const_pointer str, size_type index, si
 }
 inline constexpr auto JoyStringView::rfind(JoyStringView needle, size_type index) const noexcept -> size_type
 {
-    if (needle._size > _size)
-    {
-        return npos;
-    }
-
-    size_type i = JoyUtility::min(index, _size - needle._size);
-
-    if (needle.empty())
-    {
-        return i;
-    }
-
-    // size_type은 unsigned이므로 i >= 0 같은 조건은 사용하면 안 됨
-    // i == 0에서 마지막 비교를 수행한 뒤 명시적으로 종료
-    for (;; --i)
-    {
-        if (compare_bytes(_data + i, needle._size, needle._data, needle._size) == 0)
-        {
-            return i;
-        }
-
-        if (i == 0)
-        {
-            return npos;
-        }
-    }
+    return JoyUtility::rfind_bytes(_data, _size, needle._data, needle._size, index);
 }
 inline constexpr auto JoyStringView::rfind(char value, size_type index) const noexcept -> size_type
 {

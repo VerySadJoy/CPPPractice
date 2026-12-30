@@ -17,8 +17,32 @@ template <typename T>
 concept JoyVectorBoy = JoyUtility::unqualified<T> && JoyUtility::NothrowDestructible<T>
 && (JoyUtility::CopyConstructible<T> || JoyUtility::MoveConstructible<T>);
 
+namespace JoyUtility::Detail
+{
+    // 정렬 때문에 주소가 밀릴 때만 할당 원본을 따로 저장함
+    template <typename T, bool = (alignof(T) > __STDCPP_DEFAULT_NEW_ALIGNMENT__)>
+    struct VectorStorage
+    {
+        unsigned char* storage = nullptr;
+
+        unsigned char* raw(T*) const noexcept
+        {
+            return storage;
+        }
+    };
+
+    template <typename T>
+    struct VectorStorage<T, false>
+    {
+        unsigned char* raw(T* data) const noexcept
+        {
+            return reinterpret_cast<unsigned char*>(data);
+        }
+    };
+}
+
 template <JoyVectorBoy T>
-class JoyVector
+class JoyVector : private JoyUtility::Detail::VectorStorage<T>
 {
 public:
     using value_type = T;
@@ -31,11 +55,12 @@ public:
 private:
     struct Buffer;
 
-    unsigned char* _storage;
+    using Storage = JoyUtility::Detail::VectorStorage<T>;
     pointer _data;
     size_type _size;
     size_type _capacity;
 
+    void check_invariant() const noexcept;
     static unsigned char* allocate(size_type capacity, pointer& data);
     void commit(Buffer& buffer, size_type new_size) noexcept;
     void reallocate(size_type new_capacity);
@@ -107,6 +132,11 @@ public:
     const_pointer cbegin() const noexcept;
     const_pointer cend() const noexcept;
 };
+
+namespace JoyUtility::Detail
+{
+    template <JoyVectorBoy T> inline constexpr bool owns_buffer<JoyVector<T>> = true;
+}
 
 #include "JoyVector.tpp"
 #endif

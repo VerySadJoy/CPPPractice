@@ -4,13 +4,14 @@
 #include "JoyContract.h"
 
 // 오직 C++ 20과 64비트에서만 작동할 예정
-
+// 표준 헤더를 사용하는 것은 Java스러운 행동이니 C++가 물아일체가 되기 위해 지양하나
+// 필수적인 경우에는 사용한다
 namespace JoyUtility
 {
     using size_type = decltype(sizeof(0));
 
     // 죽어! 32비트 환경은 죽어!
-    static_assert(sizeof(void*) == 8, "Die! Die! Die! Your OS Bad! Die! Die! Die!");
+    static_assert(sizeof(void*) == 8, "Die! Die! Die! Your Pointer Bad! Die! Die! Die!");
     static_assert(sizeof(size_type) >= sizeof(void*));
 
     // 표준 placement new와 구별하기 위한 친구
@@ -58,6 +59,14 @@ namespace JoyUtility
         using type = T;
     };
     template <typename T> using remove_reference_t = typename RemoveReference<T>::type;
+    template <typename T> struct RemoveCV
+    {
+        using type = T;
+    };
+    template <typename T> struct RemoveCV<const T> : RemoveCV<T> {};
+    template <typename T> struct RemoveCV<volatile T> : RemoveCV<T> {};
+    template <typename T> struct RemoveCV<const volatile T> : RemoveCV<T> {};
+    template <typename T> using remove_cv_t = typename RemoveCV<T>::type;
     template <typename T>
     inline constexpr bool is_lvalue_reference = false;
     template <typename T>
@@ -65,7 +74,7 @@ namespace JoyUtility
 
     // --------------------------------------------------------- 값 범주 변환 ---------------------------------------------------------
 
-    // 전달받은 인자의 원래 참조 타입을 복원한다.
+    // 전달받은 인자의 원래 참조 타입을 복원
     // T가 U&라면 T&&는 참조 축약에 의해 U&.
     // T가 U 또는 U&&라면 T&&는 U&&.
     // 함수 매개변수에 이름이 붙는 순간 표현식은 lvalue가 되므로
@@ -98,15 +107,37 @@ namespace JoyUtility
 
     // --------------------------------------------------------- 타입 제약 ---------------------------------------------------------
 
-    // construct_at()에서 실제로 사용하는 placement new 표현식이
-    // 문법적으로 유효한지 검사한
-    // requires 내부는 평가되지 않는 문맥이므로
-    // nullptr 주소에 실제 객체를 생성하는 미친 짓이 하고 싶지만
-    // 좋지 않을 것 같다
+    template <typename T, typename U>
+    inline constexpr bool same = false;
+
+    template <typename T>
+    inline constexpr bool same<T, T> = true;
+
+    template <typename T, typename U>
+    concept SameAs = same<T, U>;
+
+    namespace Detail
+    {
+        template <typename T>
+        void accept(T) noexcept;
+
+        // data()가 있다고 다 집주인은 아님. 소유권은 당사자가 직접 신고함
+        template <typename T> inline constexpr bool owns_buffer = false;
+        template <typename T> inline constexpr bool borrows_buffer = false;
+    }
+
+    // 암묵적 변환이 되는지만 물어봄. 면접이라 출근은 안 함
+    template <typename From, typename To>
+    concept ImplicitlyConvertible = requires(From&& value)
+    {
+        Detail::accept<To>(JoyUtility::forward<From>(value));
+    };
+
+    // 배열 new는 첫 원소의 주소를 반환하므로 construct_at()의 반환 타입까지 검사함
     template <typename T, typename... Args>
     concept Constructible = requires(Args&&... args)
     {
-        ::new (Placement{}, static_cast<void*>(nullptr)) T(JoyUtility::forward<Args>(args)...);
+        { ::new (Placement{}, static_cast<void*>(nullptr)) T(JoyUtility::forward<Args>(args)...) } -> SameAs<T*>;
     };
 
     template <typename T>
@@ -127,6 +158,100 @@ namespace JoyUtility
     {
         destination = JoyUtility::move(source);
     };
+    template <typename T, typename... Args>
+    concept NothrowConstructible = Constructible<T, Args...> && requires(Args&&... args)
+    {
+        { ::new (Placement{}, static_cast<void*>(nullptr)) T(JoyUtility::forward<Args>(args)...) } noexcept;
+    };
+
+    template <typename T>
+    concept NothrowCopyConstructible = NothrowConstructible<T, const T&>;
+
+    template <typename T>
+    concept NothrowCopyAssignable = requires(T& a, const T& b)
+    {
+        { a = b } noexcept;
+    };
+
+    template <typename T, typename... Types>
+    concept OneOf = (same<T, Types> || ...);
+
+    template <typename T>
+    using remove_cvref_t = remove_cv_t<remove_reference_t<T>>;
+
+    namespace Detail
+    {
+        template <typename... Types> inline constexpr bool unique_types = true;
+        template <typename Head, typename... Tail>
+        inline constexpr bool unique_types<Head, Tail...> = !OneOf<Head, Tail...> && unique_types<Tail...>;
+
+        template <typename T, typename Head, typename... Tail>
+        constexpr size_type type_index() noexcept
+        {
+            if constexpr (same<T, Head>)
+            {
+                return 0;
+            }
+            else
+            {
+                return 1 + type_index<T, Tail...>();
+            }
+        }
+
+        template <typename T, typename... Types>
+        concept UniqueElement = (size_type(0) + ... + size_type(same<T, Types>)) == 1;
+
+        template <typename T> inline constexpr bool is_pair = false;
+        template <typename T> inline constexpr bool is_tuple = false;
+
+        template <typename P>
+        concept ProductSource = is_pair<remove_cvref_t<P>> || is_tuple<remove_cvref_t<P>>;
+
+        template <typename P> P&& product_source() noexcept;
+        template <size_type I, typename P>
+        using product_arg_t = decltype(product_source<P>().template get<I>());
+
+        // 참조가 임시 객체를 전세로 얻으면 세미콜론에서 강제 퇴거당함
+        template <typename T, typename Arg>
+        concept ElementBindable = is_lvalue_reference<T> && is_lvalue_reference<Arg>
+            && ImplicitlyConvertible<remove_reference_t<Arg>*, remove_reference_t<T>*>;
+
+        template <typename T, typename Arg>
+        concept ElementConstructible = ElementBindable<T, Arg> || (!is_lvalue_reference<T> && Constructible<T, Arg>);
+
+        template <typename T, typename Arg>
+        concept ElementNothrow = ElementBindable<T, Arg> || NothrowConstructible<T, Arg>;
+    }
+
+    template <size_type I, Detail::ProductSource P>
+        requires requires(P&& source) { JoyUtility::forward<P>(source).template get<I>(); }
+    constexpr decltype(auto) get(P&& source) noexcept
+    {
+        return JoyUtility::forward<P>(source).template get<I>();
+    }
+    template <typename T, Detail::ProductSource P>
+        requires requires { remove_cvref_t<P>::template index_of<T>(); }
+    constexpr decltype(auto) get(P&& source) noexcept
+    {
+        return JoyUtility::get<remove_cvref_t<P>::template index_of<T>()>(JoyUtility::forward<P>(source));
+    }
+
+    // 길이와 인덱스에 실수나 bool이 암묵적으로 들어오는 걸 막음
+    template <typename T>
+    concept Integer = OneOf<T, char, signed char, unsigned char, wchar_t, char8_t, char16_t, char32_t,
+        short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long>;
+
+    // 사용자 타입의 복사 특성은 추측하지 않고 기본형만 따로 처리함
+    template <typename T>
+    concept Arithmetic = Integer<T> || OneOf<T, bool, float, double, long double>;
+
+    // 대입 도중 예외가 나면 이미 밀어낸 원소를 복구할 수 없음
+    template <typename T>
+    concept NothrowAssignable = requires(T& a, T& b)
+    {
+        { a = JoyUtility::move(b) } noexcept;
+    } || NothrowCopyAssignable<T>;
+
     // 완전한 타입인지, 소멸자를 호출할 수 있는지,
     // 소멸 과정이 noexcept인지 검사
     // 소멸자가 예외를 던지면 예외 복구 과정에서 또 다른 예외가 발생하여
@@ -135,18 +260,235 @@ namespace JoyUtility
     concept NothrowDestructible = requires(T * ptr)
     {
         sizeof(T);
-        { ptr->~T() } noexcept;
+        { (*ptr).~T() } noexcept;
     };
 
+    template <typename T>
+    concept ProductElement = is_lvalue_reference<T> || NothrowDestructible<T>;
+
     // --------------------------------------------------------- 공용 계산 함수 ---------------------------------------------------------
+
+    constexpr bool match_bytes(const char* a, const char* b, size_type count) noexcept
+    {
+        if (!count)
+        {
+            return true;
+        }
+
+        // 양 끝이 다르면 가운데까지 확인할 필요 없음
+        if (a[0] != b[0] || (count > 1 && a[count - 1] != b[count - 1]))
+        {
+            return false;
+        }
+        for (size_type i = 1; i < count - 1; ++i)
+        {
+            if (a[i] != b[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     constexpr size_type min(size_type a, size_type b) noexcept
     {
         return a < b ? a : b;
     }
-    // 메모리 용량을 기하급수적으로 증가시키기 위한 계산 함수
-    // 실제 메모리 할당 X
-    // 어떤 크기까지 허용할지는 호출하는 컨테이너가 결정
+    inline void copy_bytes(char* dest, const char* src, size_type count) noexcept
+    {
+        // 정렬을 가정하지 않고 온전히 읽을 수 있는 구간만 묶어서 복사함
+        while (count >= 8)
+        {
+            for (size_type i = 0; i < 8; ++i)
+            {
+                dest[i] = src[i];
+            }
+            dest += 8;
+            src += 8;
+            count -= 8;
+        }
+        for (size_type i = 0; i < count; ++i)
+        {
+            dest[i] = src[i];
+        }
+    }
+    inline void move_bytes(char* dest, const char* src, size_type count) noexcept
+    {
+        if (!count || dest == src)
+        {
+            return;
+        }
+
+        const size_type d = reinterpret_cast<size_type>(dest);
+        const size_type s = reinterpret_cast<size_type>(src);
+        if (d > s && d - s < count)
+        {
+            while (count)
+            {
+                --count;
+                dest[count] = src[count];
+            }
+        }
+        else
+        {
+            copy_bytes(dest, src, count);
+        }
+    }
+
+    namespace Detail
+    {
+        struct Factor
+        {
+            size_type cut;
+            size_type period;
+        };
+
+        // 양쪽 사전 순서에서 최대 접미사를 찾아 반복 구간을 나눔
+        template <typename Needle>
+        constexpr Factor factor(Needle needle, size_type count, bool reverse) noexcept
+        {
+            size_type cut = 0;
+            size_type start = 0;
+            size_type matched = 0;
+            size_type period = 1;
+            while (start + matched + 1 < count)
+            {
+                const unsigned char a = needle(start + matched + 1);
+                const unsigned char b = needle(cut + matched);
+                if (a == b)
+                {
+                    if (++matched == period)
+                    {
+                        start += period;
+                        matched = 0;
+                    }
+                }
+                else if ((a < b) != reverse)
+                {
+                    start += matched + 1;
+                    matched = 0;
+                    period = start + 1 - cut;
+                }
+                else
+                {
+                    cut = ++start;
+                    matched = 0;
+                    period = 1;
+                }
+            }
+            return { cut, period };
+        }
+
+        template <bool Reverse>
+        constexpr size_type search(const char* data, size_type size, const char* str, size_type count) noexcept
+        {
+            const size_type last = size - count;
+            auto position = [last](size_type i) { return Reverse ? last - i : i; };
+            if (!count)
+            {
+                return position(0);
+            }
+            if (count == 1)
+            {
+                for (size_type i = 0; i <= last; ++i)
+                {
+                    if (data[position(i)] == str[0])
+                    {
+                        return position(i);
+                    }
+                }
+                return static_cast<size_type>(-1);
+            }
+
+            // 짧은 패턴은 주기 계산 비용을 아끼려고 바로 비교함
+            if (count <= 16)
+            {
+                for (size_type i = 0; i <= last; ++i)
+                {
+                    if (match_bytes(data + position(i), str, count))
+                    {
+                        return position(i);
+                    }
+                }
+                return static_cast<size_type>(-1);
+            }
+
+            // 역방향도 인덱스만 뒤집어 같은 Two-Way 검색을 씀
+            auto needle = [str, count](size_type i) { return str[Reverse ? count - 1 - i : i]; };
+            auto text = [data, size](size_type i) { return data[Reverse ? size - 1 - i : i]; };
+            const Factor a = factor(needle, count, false);
+            const Factor b = factor(needle, count, true);
+            const Factor split = a.cut >= b.cut ? a : b;
+            const size_type cut = split.cut;
+            size_type period = split.period;
+            size_type overlap = count - period;
+            for (size_type i = 0; i < cut; ++i)
+            {
+                if (needle(i) != needle(i + period))
+                {
+                    period = cut > count - cut ? cut : count - cut + 1;
+                    overlap = 0;
+                    break;
+                }
+            }
+
+            size_type known = 0;
+            size_type pos = 0;
+            while (pos <= last)
+            {
+                size_type i = cut > known ? cut : known;
+                while (i < count && needle(i) == text(pos + i))
+                {
+                    ++i;
+                }
+                if (i < count)
+                {
+                    pos += i - cut + 1;
+                    known = 0;
+                    continue;
+                }
+
+                // 한 주기만큼 옮겨도 겹치는 부분은 다시 비교할 필요 없음
+                i = cut;
+                while (i > known && needle(i - 1) == text(pos + i - 1))
+                {
+                    --i;
+                }
+                if (i <= known)
+                {
+                    return position(pos);
+                }
+                pos += period;
+                known = overlap;
+            }
+            return static_cast<size_type>(-1);
+        }
+    }
+
+    constexpr size_type find_bytes(const char* data, size_type size, const char* str, size_type count, size_type index) noexcept
+    {
+        if (index > size || count > size - index)
+        {
+            return static_cast<size_type>(-1);
+        }
+        if (!count)
+        {
+            return index;
+        }
+        const size_type found = Detail::search<false>(data + index, size - index, str, count);
+        return found == static_cast<size_type>(-1) ? found : index + found;
+    }
+
+    constexpr size_type rfind_bytes(const char* data, size_type size, const char* str, size_type count, size_type index) noexcept
+    {
+        if (count > size)
+        {
+            return static_cast<size_type>(-1);
+        }
+        return Detail::search<true>(data, min(index, size - count) + count, str, count);
+    }
+
+    // 두 배로 늘리기 전에 한도를 검사해서 오버플로를 막음
     inline size_type growth_for(size_type current, size_type minimum, size_type limit) noexcept
     {
         // 현재 용량이 limit을 초과했다면 내부 상태가 잘못된 것
@@ -214,13 +556,22 @@ namespace JoyUtility
     // 해당 연산들이 예외를 던지지 않을 때만 swap도 noexcept
     template <typename T>
         requires (MoveConstructible<T>&& MoveAssignable<T>)
-    void swap(T& a, T& b) noexcept(noexcept(T(JoyUtility::move(a))) && noexcept(a = JoyUtility::move(b)))
+    constexpr void swap(T& a, T& b) noexcept(noexcept(T(JoyUtility::move(a))) && noexcept(a = JoyUtility::move(b)))
     {
+        // 기본형은 주소 연산자로 장난 못 치니까 상수 평가도 가능함
+        if constexpr (Arithmetic<T>)
+        {
+            if (&a == &b)
+            {
+                return;
+            }
+        }
         // 악의적이고 비열한 사용자가 T의 operator&를 오버로드했을 수도 있음
         // 그래서 char reference로 변환한 뒤 내장 주소 연산자를 사용하여
         // 실제 객체의 주소를 비교
-        // 자기 자신과 스왑하는 경우 불필요한 자기 이동을 방지 이딴 짓을 왜하는거지
-        if (&reinterpret_cast<const volatile char&>(a) == &reinterpret_cast<const volatile char&>(b))
+        // 자기 자신과 스왑하는 경우 불필요한 자기 이동을 방지
+        // 이딴 짓을 왜하는거지
+        else if (&reinterpret_cast<const volatile char&>(a) == &reinterpret_cast<const volatile char&>(b))
         {
             return;
         }
@@ -228,6 +579,41 @@ namespace JoyUtility
         T temp(JoyUtility::move(a));
         a = JoyUtility::move(b);
         b = JoyUtility::move(temp);
+    }
+
+    namespace Detail
+    {
+        template <typename T>
+        concept MemberSwap = requires(T& a, T& b)
+        {
+            { a.swap(b) } noexcept;
+        };
+
+        template <typename T>
+        concept ElementSwappable = MemberSwap<T> || requires(T& a, T& b)
+        {
+            JoyUtility::swap(a, b);
+        };
+
+        template <typename T>
+        concept ElementNothrowSwap = MemberSwap<T> || requires(T& a, T& b)
+        {
+            { JoyUtility::swap(a, b) } noexcept;
+        };
+
+        // 벡터에 이삿짐센터 부를 뻔함. 집문서만 바꾸면 끝임
+        template <ElementSwappable T>
+        constexpr void swap_element(T& a, T& b) noexcept(ElementNothrowSwap<T>)
+        {
+            if constexpr (MemberSwap<T>)
+            {
+                a.swap(b);
+            }
+            else
+            {
+                JoyUtility::swap(a, b);
+            }
+        }
     }
 }
 
@@ -257,7 +643,7 @@ namespace JoyUtility
     void destroy_at(T* ptr) noexcept
     {
         require<NullPointer>(ptr != nullptr);
-        ptr->~T();
+        (*ptr).~T();
     }
 
     // 연속된 여러 객체를 역순으로 소멸
@@ -270,7 +656,7 @@ namespace JoyUtility
 
         while (count)
         {
-            JoyUtility::destroy_at(ptr + --count);
+            ptr[--count].~T();
         }
     }
 }

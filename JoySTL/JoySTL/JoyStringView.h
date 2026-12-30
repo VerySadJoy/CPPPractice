@@ -23,16 +23,6 @@ private:
     const_pointer _data = nullptr;
     size_type _size = 0;
 
-    // 기존 JoyContract의 require()는 constexpr이 아니므로,
-    // 위반 경로에서만 호출하여 정상적인 연산은 상수 평가를 허용한다.
-    template <typename Violation>
-    static constexpr void verify(bool condition) noexcept
-    {
-        if (!condition)
-        {
-            JoyUtility::require<Violation>(false);
-        }
-    }
 
     static constexpr size_type c_length(const_pointer str) noexcept;
     static constexpr int compare_bytes(const_pointer a, size_type an, const_pointer b, size_type bn) noexcept;
@@ -73,6 +63,7 @@ public:
 
     // 호출자가 준비한 버퍼에 복사한다. 널 종료 문자는 추가 X
     constexpr size_type copy(char* dest, size_type count, size_type index = 0) const noexcept;
+    size_type copy_runtime(char* dest, size_type count, size_type index = 0) const noexcept;
 
     constexpr size_type find(JoyStringView needle, size_type index = 0) const noexcept;
     constexpr size_type find(char value, size_type index = 0) const noexcept;
@@ -108,6 +99,11 @@ constexpr bool operator>=(JoyStringView a, JoyStringView b) noexcept;
 
 // x64 정책: 포인터와 길이 외의 데이터는 저장하지 않는다.
 static_assert(sizeof(JoyStringView) == 16, "Joy Only Loves 64-bit pointer and length. Discrimination? What Can You Do About That!");
+
+namespace JoyUtility::Detail
+{
+    template <> inline constexpr bool borrows_buffer<JoyStringView> = true;
+}
 
 #include "JoyStringView.inl"
 #endif

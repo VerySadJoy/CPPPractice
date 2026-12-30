@@ -3,5 +3,7 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="JoySTL/JoySTL.vcxproj" Id="0bef57eb-144d-4e5f-b476-0d834a0cd767" />
+  <Project Path="JoySTL/JoySTL.vcxproj" Id="0bef57eb-144d-4e5f-b476-0d834a0cd767">
+    <Build Solution="*|x86" Project="false" />
+  </Project>
 </Solution>

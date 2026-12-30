@@ -69,6 +69,7 @@ namespace JoyUtility
         };
 
         // 꿈을 포기하고 죽어줘.
+        // C++을 하려면 UB를 의도적으로 일으키는 경험은 반드시 필요
         [[noreturn]] inline void die() noexcept
         {
             // 컴파일러 종속적이라 취소
@@ -98,7 +99,8 @@ namespace JoyUtility
     }
 
     template <Detail::CriminalType Violation>
-    inline void require(bool condition) noexcept
+    // 상수 평가 중에 사형 선고가 나오면 실행 파일부터 못 태어남
+    constexpr void require(bool condition) noexcept
     {
         if (!condition)
         {

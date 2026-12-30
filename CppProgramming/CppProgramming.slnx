@@ -6,5 +6,7 @@
   <Project Path="02_PointerAndReference/02_PointerAndReference.vcxproj" Id="00e43b3d-1b04-4638-b10d-7fb36bbd3a12" />
   <Project Path="03_StackAndHeap/03_StackAndHeap.vcxproj" Id="b157ac74-cb8e-4fce-9900-00221a3af591" />
   <Project Path="05_ClassAndLifeCycle/05_ClassAndLifeCycle.vcxproj" Id="64831f05-61b1-467c-9ad6-98f27408677d" />
+  <Project Path="06_OperatorOverloading/06_OperatorOverloading.vcxproj" Id="6277cb98-37c5-4789-8a1c-3f9a6515c894" />
+  <Project Path="07_Inheritance/07_Inheritance.vcxproj" Id="23d9db82-9bc2-41c9-b4b2-c50539059c25" />
   <Project Path="String/String.vcxproj" Id="7162900c-9b69-4bba-a25a-e5ae701c202f" />
 </Solution>

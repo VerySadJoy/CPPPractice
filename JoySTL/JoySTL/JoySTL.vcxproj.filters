@@ -18,14 +18,17 @@
     <ClCompile Include="Main.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
-    <ClCompile Include="JoyVector.tpp">
-      <Filter>소스 파일</Filter>
-    </ClCompile>
-    <ClCompile Include="JoyString.inl">
-      <Filter>소스 파일</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="JoyVector.tpp">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyString.inl">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyStringView.inl">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="JoyVector.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
@@ -38,13 +41,32 @@
     <ClInclude Include="JoyContract.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="JoyPair.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyPair.tpp">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyTuple.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyTuple.tpp">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyOptional.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoyOptional.tpp">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoySpan.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="JoySpan.tpp">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
     <ClInclude Include="JoyStringView.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
-  </ItemGroup>
-  <ItemGroup>
-    <Midl Include="JoyStringView.inl">
-      <Filter>소스 파일</Filter>
-    </Midl>
   </ItemGroup>
 </Project>

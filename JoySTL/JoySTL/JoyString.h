@@ -21,13 +21,33 @@ public:
     static constexpr size_type small_capacity = 23;
 
 private:
-    // 불변식: _data != nullptr, _size <= _capacity, _data[_size] == '\0'
-    // 안 지키면 죽여버리겠어! 키야아아아아악! 감히 이 몸의 권위에 도전하지 마!
-    char _small[small_capacity + 1] = {};
-    pointer _data = _small;
-    size_type _size = 0;
-    // capacity에는 \0 <- 이거 이름 머더라 아무튼 이거 미포함
-    size_type _capacity = small_capacity;
+    // 짧은 문자열과 힙 정보는 동시에 쓰지 않으니 같은 공간을 씀
+    struct Large
+    {
+        pointer data;
+        size_type capacity;
+    };
+
+    union
+    {
+        char _small[small_capacity + 1] = {};
+        Large _large;
+    };
+
+    // max_size()가 최상위 비트를 비워두므로 저장 방식 표시용으로 씀
+    size_type _size : 63 = 0;
+    size_type _heap : 1 = 0;
+
+    pointer buffer() noexcept;
+    const_pointer buffer() const noexcept;
+    JoyString& replace_unchecked(size_type index, size_type count, const_pointer str, size_type str_count, size_type offset);
+    void resize_unchecked(size_type new_size, char value);
+    static JoyString join(const_pointer a, size_type an, const_pointer b, size_type bn);
+    friend JoyString operator+(const JoyString& a, const JoyString& b);
+    friend JoyString operator+(const JoyString& a, const char* b);
+    friend JoyString operator+(const char* a, const JoyString& b);
+    friend JoyString operator+(const JoyString& a, char b);
+    friend JoyString operator+(char a, const JoyString& b);
 
     bool is_small() const noexcept;
     void reset() noexcept;
@@ -36,11 +56,11 @@ private:
     void adopt(pointer buffer, size_type new_size, size_type new_capacity) noexcept;
 
     static size_type c_length(const_pointer str) noexcept;
-    static void copy_bytes(pointer dest, const_pointer src, size_type count) noexcept;
-    static void move_bytes(pointer dest, const_pointer src, size_type count) noexcept;
     static void fill_bytes(pointer dest, size_type count, char value) noexcept;
     static int compare_bytes(const_pointer a, size_type an, const_pointer b, size_type bn) noexcept;
-    bool aliases(const_pointer source) const noexcept;
+    size_type source_offset(const_pointer source, size_type count) const noexcept;
+
+    size_type source_length(const_pointer str) const noexcept;
 
     // 불변식 체크용 분탕을 치는 호출부는 죽이겠어
     void check_invariant() const noexcept;
@@ -141,11 +161,19 @@ bool operator>(const JoyString& a, const JoyString& b) noexcept;
 bool operator<=(const JoyString& a, const JoyString& b) noexcept;
 bool operator>=(const JoyString& a, const JoyString& b) noexcept;
 
-JoyString operator+(JoyString a, const JoyString& b);
-JoyString operator+(JoyString a, const char* b);
+JoyString operator+(const JoyString& a, const JoyString& b);
+JoyString operator+(JoyString&& a, const JoyString& b);
+JoyString operator+(const JoyString& a, const char* b);
+JoyString operator+(JoyString&& a, const char* b);
 JoyString operator+(const char* a, const JoyString& b);
-JoyString operator+(JoyString a, char b);
+JoyString operator+(const JoyString& a, char b);
+JoyString operator+(JoyString&& a, char b);
 JoyString operator+(char a, const JoyString& b);
+
+namespace JoyUtility::Detail
+{
+    template <> inline constexpr bool owns_buffer<JoyString> = true;
+}
 
 #include "JoyString.inl"
 #endif

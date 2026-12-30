@@ -6,56 +6,51 @@
 
 // --------------------------------------------------------- 내부 메모리 공사 ---------------------------------------------------------
 
+inline auto JoyString::buffer() noexcept -> pointer
+{
+    return is_small() ? _small : _large.data;
+}
+inline auto JoyString::buffer() const noexcept -> const_pointer
+{
+    return is_small() ? _small : _large.data;
+}
 inline bool JoyString::is_small() const noexcept
 {
-    return _data == _small;
+    return !_heap;
 }
 inline void JoyString::reset() noexcept
 {
-    _data = _small;
-    _size = 0;
-    _capacity = small_capacity;
     _small[0] = '\0';
+    _size = 0;
+    _heap = 0;
 }
 inline void JoyString::take(JoyString& other) noexcept
 {
-    check_invariant();
-    // 원본 객체의 불변식이 깨졌다면 이동받은 객체까지 오염 ㄱㄴ
-    // 너도 검사 좀 당하자
     other.check_invariant();
-
     if (other.is_small())
     {
-        // 다른 객체의 인라인 버퍼를 훔쳐오면 그 객체가 죽는 순간 대참사.
-        // 도둑질하면 안됨
-        copy_bytes(_small, other._small, other._size + 1);
-        _data = _small;
-        _size = other._size;
-        _capacity = small_capacity;
+        JoyUtility::copy_bytes(_small, other._small, other._size + 1);
     }
     else
     {
-        _data = other._data;
-        _size = other._size;
-        _capacity = other._capacity;
+        ::new (JoyUtility::Placement{}, &_large) Large(other._large);
+        _heap = 1;
     }
+    _size = other._size;
     other.reset();
 }
-inline void JoyString::adopt(pointer buffer, size_type new_size, size_type new_capacity) noexcept
+inline void JoyString::adopt(pointer fresh, size_type new_size, size_type new_capacity) noexcept
 {
     if (!is_small())
     {
-        delete[] _data;
+        delete[] _large.data;
     }
-    _data = buffer;
+    ::new (JoyUtility::Placement{}, &_large) Large{ fresh, new_capacity };
+    _heap = 1;
     _size = new_size;
-    _capacity = new_capacity;
 }
 inline void JoyString::reallocate(size_type capacity)
 {
-    check_invariant();
-
-    // 죽어!
     JoyUtility::require<JoyUtility::LengthError>(capacity <= max_size());
     JoyUtility::require<JoyUtility::InvariantViolation>(capacity >= _size);
 
@@ -63,12 +58,16 @@ inline void JoyString::reallocate(size_type capacity)
     {
         if (!is_small())
         {
-            copy_bytes(_small, _data, _size + 1);
-            adopt(_small, _size, small_capacity);
+            // 인라인 버퍼를 활성화하면 힙 주소가 덮이므로 먼저 저장함
+            pointer old = _large.data;
+            _small[0] = '\0';
+            JoyUtility::copy_bytes(_small, old, _size + 1);
+            _heap = 0;
+            delete[] old;
         }
         return;
     }
-    if (capacity == _capacity)
+    if (capacity == this->capacity())
     {
         return;
     }
@@ -76,7 +75,7 @@ inline void JoyString::reallocate(size_type capacity)
     // 아무 문자도 예외를 던지지 않는다. new만 성공하면 나머지는 평화롭다.
     // new char[]는 메모리 할당 실패 시 예외를 던질 수 있어서 noexcept 못 붙이는 중
     pointer fresh = new char[capacity + 1];
-    copy_bytes(fresh, _data, _size + 1);
+    JoyUtility::copy_bytes(fresh, buffer(), _size + 1);
     adopt(fresh, _size, capacity);
 }
 inline auto JoyString::c_length(const_pointer str) noexcept -> size_type
@@ -92,36 +91,6 @@ inline auto JoyString::c_length(const_pointer str) noexcept -> size_type
     }
 
     return count;
-}
-inline void JoyString::copy_bytes(pointer dest, const_pointer src, size_type count) noexcept
-{
-    for (size_type i = 0; i < count; ++i)
-    {
-        dest[i] = src[i];
-    }
-}
-inline void JoyString::move_bytes(pointer dest, const_pointer src, size_type count) noexcept
-{
-    // overlap이면 같은 배열 안에서만 주소 순서가 중요하다.
-    // 별개 배열에서는 어느 방향으로 복사해도 결과가 동일하다.
-    if (!count || dest == src)
-    {
-        return;
-    }
-
-    // 겹치지 않는 배열에서는 어느 방향으로 복사하든 알빠노
-    if (dest < src)
-    {
-        copy_bytes(dest, src, count);
-    }
-    else
-    {
-        while (count)
-        {
-            --count;
-            dest[count] = src[count];
-        }
-    }
 }
 inline void JoyString::fill_bytes(pointer dest, size_type count, char value) noexcept
 {
@@ -145,26 +114,30 @@ inline int JoyString::compare_bytes(const_pointer a, size_type an, const_pointer
     return an == bn ? 0 : an < bn ? -1 : 1;
 }
 // x64의 평탄한 주소 공간을 전제
-inline bool JoyString::aliases(const_pointer source) const noexcept
+inline auto JoyString::source_offset(const_pointer source, size_type count) const noexcept -> size_type
 {
-    if (!source)
+    JoyUtility::require<JoyUtility::NullPointer>(source != nullptr || count == 0);
+    if (!count)
     {
-        return false;
+        return npos;
     }
 
-    static_assert(sizeof(size_type) >= sizeof(const_pointer));
-
-    const size_type base = reinterpret_cast<size_type>(_data);
+    const size_type base = reinterpret_cast<size_type>(buffer());
     const size_type address = reinterpret_cast<size_type>(source);
+    if (address < base || address - base > capacity())
+    {
+        return npos;
+    }
 
-    // Overflow 방지용 뺄셈
-    // 포인터를 정수로 변환했을 때 주소 순서가 보존된다는 것은 모든 C++ 구현에서 보장되는 성질 X
-    // 일반적인 x64 환경을 전제로 선택한 최적화
-    // 할당된 여유 공간까지 alias 검사 대상으로 삼지 않고 _size를 쓰는 이유
-    // reserve()는 메모리를 확보하는 함수
-    // 문자열의 논리적 크기를 증가시키는 함수가 아님
-    // 여유 공간의 문자는 초기화가 된지 안된지 모름
-    return address >= base && address - base <= _size;
+    // 여유 공간은 초기화가 보장되지 않으니 끝의 널 문자까지만 읽게 함
+    const size_type offset = address - base;
+    JoyUtility::require<JoyUtility::OutOfRange>(offset <= _size && count <= _size + 1 - offset);
+    return offset;
+}
+inline auto JoyString::source_length(const_pointer str) const noexcept -> size_type
+{
+    source_offset(str, 1);
+    return c_length(str);
 }
 
 // --------------------------------------------------------- 내부 메모리 공사 끝 ---------------------------------------------------------
@@ -180,15 +153,15 @@ inline JoyString::JoyString(const_pointer str, size_type count) : JoyString()
 {
     JoyUtility::require<JoyUtility::NullPointer>(str != nullptr || count == 0);
     reserve(count);
-    copy_bytes(_data, str, count);
+    JoyUtility::copy_bytes(buffer(), str, count);
     _size = count;
-    _data[_size] = '\0';
+    buffer()[_size] = '\0';
 }
 inline JoyString::JoyString(size_type count, char value) : JoyString()
 {
     resize(count, value);
 }
-// 이미 data()에 불변식 검사를 구현해서 _data에 직접 접근할 이유 X
+// 이미 data()에 불변식 검사를 구현해서 buffer()에 직접 접근할 이유 X
 inline JoyString::JoyString(const JoyString& other) : JoyString(other.data(), other.size())
 {
 }
@@ -200,14 +173,13 @@ inline JoyString::~JoyString() noexcept
 {
     if (!is_small())
     {
-        delete[] _data;
+        delete[] buffer();
     }
 }
 inline JoyString& JoyString::operator=(const JoyString& other)
 {
     if (this != &other)
     {
-        check_invariant();
         assign(other);
     }
     return *this;
@@ -221,7 +193,7 @@ inline JoyString& JoyString::operator=(JoyString&& other) noexcept
     {
         if (!is_small())
         {
-            delete[] _data;
+            delete[] buffer();
         }
         reset();
         take(other);
@@ -236,8 +208,8 @@ inline JoyString& JoyString::operator=(char value) noexcept
 {
     check_invariant();
 
-    _data[0] = value;
-    _data[1] = '\0';
+    buffer()[0] = value;
+    buffer()[1] = '\0';
     _size = 1;
 
     return *this;
@@ -253,16 +225,19 @@ inline JoyString& JoyString::operator=(char value) noexcept
 // 이미 해제된 포인터나 실제 할당 크기까지 검증은 뭐 알빠노!
 inline void JoyString::check_invariant() const noexcept
 {
-    JoyUtility::require<JoyUtility::InvariantViolation>(_data != nullptr);
-    JoyUtility::require<JoyUtility::InvariantViolation>(_size <= _capacity);
-    JoyUtility::require<JoyUtility::InvariantViolation>(_capacity >= small_capacity);
-    JoyUtility::require<JoyUtility::InvariantViolation>(_capacity <= max_size());
-
-    // small 상태와 capacity가 서로 일치해야 함
-    JoyUtility::require<JoyUtility::InvariantViolation>(is_small() == (_capacity == small_capacity));
+    if (is_small())
+    {
+        JoyUtility::require<JoyUtility::InvariantViolation>(_size <= small_capacity);
+    }
+    else
+    {
+        JoyUtility::require<JoyUtility::InvariantViolation>(_large.data != nullptr);
+        JoyUtility::require<JoyUtility::InvariantViolation>(_large.capacity > small_capacity && _large.capacity <= max_size());
+        JoyUtility::require<JoyUtility::InvariantViolation>(_size <= _large.capacity);
+    }
 
     // 크기와 용량 검사 이후에 메모리를 참조
-    JoyUtility::require<JoyUtility::InvariantViolation>(_data[_size] == '\0');
+    JoyUtility::require<JoyUtility::InvariantViolation>(buffer()[_size] == '\0');
 }
 // std::string과 달리 JoyString은 index == size()인 경우에도 접근을 금지
 // \0을 일반 원소로 취급하지 않겠다는 의도
@@ -270,13 +245,13 @@ inline auto JoyString::operator[](size_type index) noexcept -> reference
 {
     check_invariant();
     JoyUtility::require<JoyUtility::OutOfRange>(index < _size);
-    return _data[index];
+    return buffer()[index];
 }
 inline auto JoyString::operator[](size_type index) const noexcept -> const_reference
 {
     check_invariant();
     JoyUtility::require<JoyUtility::OutOfRange>(index < _size);
-    return _data[index];
+    return buffer()[index];
 }
 inline auto JoyString::at(size_type index) noexcept -> reference
 {
@@ -290,41 +265,41 @@ inline auto JoyString::front() noexcept -> reference
 {
     check_invariant();
     JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
-    return _data[0];
+    return buffer()[0];
 }
 inline auto JoyString::front() const noexcept -> const_reference
 {
     check_invariant();
     JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
-    return _data[0];
+    return buffer()[0];
 }
 inline auto JoyString::back() noexcept -> reference
 {
     check_invariant();
     JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
-    return _data[_size - 1];
+    return buffer()[_size - 1];
 }
 
 inline auto JoyString::back() const noexcept -> const_reference
 {
     check_invariant();
     JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
-    return _data[_size - 1];
+    return buffer()[_size - 1];
 }
 inline auto JoyString::data() noexcept -> pointer
 {
     check_invariant();
-    return _data;
+    return buffer();
 }
 inline auto JoyString::data() const noexcept -> const_pointer
 {
     check_invariant();
-    return _data;
+    return buffer();
 }
 inline auto JoyString::c_str() const noexcept -> const_pointer
 {
     check_invariant();
-    return _data;
+    return buffer();
 }
 inline auto JoyString::size() const noexcept -> size_type
 {
@@ -336,7 +311,7 @@ inline auto JoyString::length() const noexcept -> size_type
 }
 inline auto JoyString::capacity() const noexcept -> size_type
 {
-    return _capacity;
+    return is_small() ? small_capacity : _large.capacity;
 }
 inline bool JoyString::empty() const noexcept
 {
@@ -348,7 +323,7 @@ inline void JoyString::reserve(size_type capacity)
 
     JoyUtility::require<JoyUtility::LengthError>(capacity <= max_size());
 
-    if (capacity > _capacity)
+    if (capacity > this->capacity())
     {
         reallocate(capacity);
     }
@@ -362,34 +337,46 @@ inline void JoyString::clear() noexcept
 {
     check_invariant();
     _size = 0;
-    _data[0] = '\0';
+    buffer()[0] = '\0';
 }
 inline void JoyString::resize(size_type new_size, char value)
 {
     check_invariant();
 
     JoyUtility::require<JoyUtility::LengthError>(new_size <= max_size());
+    resize_unchecked(new_size, value);
+}
+inline void JoyString::resize_unchecked(size_type new_size, char value)
+{
     if (new_size > _size)
     {
-        if (new_size > _capacity)
+        if (new_size > capacity())
         {
-            reallocate(JoyUtility::growth_for(_capacity, new_size, max_size()));
+            reallocate(JoyUtility::growth_for(capacity(), new_size, max_size()));
         }
-        fill_bytes(_data + _size, new_size - _size, value);
+        fill_bytes(buffer() + _size, new_size - _size, value);
     }
     _size = new_size;
-    _data[_size] = '\0';
+    buffer()[_size] = '\0';
 }
 inline void JoyString::push_back(char value)
 {
-    append(1, value);
+    check_invariant();
+    if (_size == capacity())
+    {
+        JoyUtility::require<JoyUtility::LengthError>(_size < max_size());
+        reallocate(JoyUtility::growth_for(capacity(), _size + 1, max_size()));
+    }
+    pointer dest = buffer();
+    dest[_size++] = value;
+    dest[_size] = '\0';
 }
 inline void JoyString::pop_back() noexcept
 {
     check_invariant();
 
     JoyUtility::require<JoyUtility::EmptyContainer>(!empty());
-    _data[--_size] = '\0';
+    buffer()[--_size] = '\0';
 }
 
 // --------------------------------------------------------- 원소 접근 및 용량 끝 ---------------------------------------------------------
@@ -403,8 +390,11 @@ inline JoyString& JoyString::replace(size_type index, size_type count, const_poi
     check_invariant();
 
     JoyUtility::require<JoyUtility::OutOfRange>(index <= _size);
-    JoyUtility::require<JoyUtility::NullPointer>(str != nullptr || str_count == 0);
-
+    return replace_unchecked(index, count, str, str_count, source_offset(str, str_count));
+}
+// 입력 범위 확인이 끝난 뒤엔 같은 검사를 반복할 필요 없음
+inline JoyString& JoyString::replace_unchecked(size_type index, size_type count, const_pointer str, size_type str_count, size_type offset)
+{
     const size_type removed = JoyUtility::min(count, _size - index);
     const size_type retained = _size - removed;
     JoyUtility::require<JoyUtility::LengthError>(str_count <= max_size() - retained);
@@ -412,15 +402,15 @@ inline JoyString& JoyString::replace(size_type index, size_type count, const_poi
     const size_type tail = index + removed;
     const size_type tail_count = _size - tail + 1; // NUL도 같이 이사.
 
-    if (new_size > _capacity)
+    if (new_size > capacity())
     {
-        const size_type new_capacity = JoyUtility::growth_for(_capacity, new_size, max_size());
+        const size_type new_capacity = JoyUtility::growth_for(capacity(), new_size, max_size());
         pointer fresh = new char[new_capacity + 1];
 
         // 이전 버퍼는 아직 살아 있으므로 str이 나 자신을 가리켜도 OK.
-        copy_bytes(fresh, _data, index);
-        copy_bytes(fresh + index, str, str_count);
-        copy_bytes(fresh + index + str_count, _data + tail, tail_count);
+        JoyUtility::copy_bytes(fresh, buffer(), index);
+        JoyUtility::copy_bytes(fresh + index, str, str_count);
+        JoyUtility::copy_bytes(fresh + index + str_count, buffer() + tail, tail_count);
         adopt(fresh, new_size, new_capacity);
         return *this;
     }
@@ -428,40 +418,45 @@ inline JoyString& JoyString::replace(size_type index, size_type count, const_poi
     if (str_count <= removed)
     {
         // 줄이거나 동일 크기라면 삽입 대상부터 복사해도 tail은 손상되지 않는다.
-        move_bytes(_data + index, str, str_count);
-        move_bytes(_data + index + str_count, _data + tail, tail_count);
+        JoyUtility::move_bytes(buffer() + index, str, str_count);
+        JoyUtility::move_bytes(buffer() + index + str_count, buffer() + tail, tail_count);
     }
     else if (tail == _size)
     {
         // 뒤에 붙이는 경우에는 source가 NUL을 포함하더라도 먼저 복사하고
         // 마지막에 새로운 NUL을 써주면 된다.
-        move_bytes(_data + index, str, str_count);
+        JoyUtility::move_bytes(buffer() + index, str, str_count);
     }
     else
     {
-        // 가운데를 넓히려면 꼬리를 먼저 밀어야 한다.
-        // str이 내 버퍼를 참조하는 분탕 케이스는 움직이기 전에 스냅샷을 뜬다.
-        if (aliases(str))
+        JoyUtility::move_bytes(buffer() + index + str_count, buffer() + tail, tail_count);
+        if (offset == npos)
         {
-            JoyString snapshot(str, str_count); // 할당 실패 시 원본 불변
-            move_bytes(_data + index + str_count, _data + tail, tail_count);
-            copy_bytes(_data + index, snapshot._data, str_count);
+            JoyUtility::copy_bytes(buffer() + index, str, str_count);
         }
         else
         {
-            move_bytes(_data + index + str_count, _data + tail, tail_count);
-            copy_bytes(_data + index, str, str_count);
+            // 꼬리와 함께 밀린 부분만 새 위치에서 읽으면 임시 문자열이 필요 없음
+            const size_type prefix = offset < tail ? JoyUtility::min(tail - offset, str_count) : 0;
+            JoyUtility::move_bytes(buffer() + index, str, prefix);
+            if (prefix < str_count)
+            {
+                const size_type shifted = offset + prefix + (str_count - removed);
+                JoyUtility::copy_bytes(buffer() + index + prefix, buffer() + shifted, str_count - prefix);
+            }
         }
     }
 
     _size = new_size;
-    _data[_size] = '\0';
+    buffer()[_size] = '\0';
     return *this;
 }
 inline JoyString& JoyString::replace(size_type i, size_type n, const_pointer str)
 {
     check_invariant();
-    return replace(i, n, str, c_length(str));
+    JoyUtility::require<JoyUtility::OutOfRange>(i <= _size);
+    const size_type offset = source_offset(str, 1);
+    return replace_unchecked(i, n, str, c_length(str), offset);
 }
 inline JoyString& JoyString::replace(size_type i, size_type n, const JoyString& other)
 {
@@ -475,8 +470,7 @@ inline JoyString& JoyString::assign(const_pointer str, size_type n)
 // 불변식 검사에 도달하기 전에 c_length()가 메모리 범위를 벗어날 수 있어서 사전 검사
 inline JoyString& JoyString::assign(const_pointer str)
 {
-    check_invariant();
-    return assign(str, c_length(str));
+    return replace(0, _size, str);
 }
 // 불변 검사는 data()가 함
 inline JoyString& JoyString::assign(const JoyString& other)
@@ -489,8 +483,7 @@ inline JoyString& JoyString::append(const_pointer str, size_type n)
 }
 inline JoyString& JoyString::append(const_pointer str)
 {
-    check_invariant();
-    return append(str, c_length(str));
+    return replace(_size, 0, str);
 }
 inline JoyString& JoyString::append(const JoyString& other)
 {
@@ -500,10 +493,9 @@ inline JoyString& JoyString::append(size_type count, char value)
 {
     check_invariant();
 
-    // resize()에서 길이를 검사하더라도 여기서의 검사 필요
-    // _size + count에서 먼저 오버플로우가 발생하면 resize()에는 이미 잘못된 값이 전달되기 때문
+    // 더하기 전에 남은 길이부터 검사해야 오버플로가 안 남
     JoyUtility::require<JoyUtility::LengthError>(count <= max_size() - _size);
-    resize(_size + count, value);
+    resize_unchecked(_size + count, value);
     return *this;
 }
 inline JoyString& JoyString::insert(size_type index, const_pointer str, size_type n)
@@ -512,8 +504,7 @@ inline JoyString& JoyString::insert(size_type index, const_pointer str, size_typ
 }
 inline JoyString& JoyString::insert(size_type index, const_pointer str)
 {
-    check_invariant();
-    return insert(index, str, c_length(str));
+    return replace(index, 0, str);
 }
 inline JoyString& JoyString::insert(size_type index, const JoyString& other)
 {
@@ -549,30 +540,18 @@ inline JoyString JoyString::substr(size_type index, size_type count) const
     check_invariant();
     JoyUtility::require<JoyUtility::OutOfRange>(index <= _size);
 
-    return JoyString(_data + index, JoyUtility::min(count, _size - index));
+    return JoyString(buffer() + index, JoyUtility::min(count, _size - index));
 }
 inline auto JoyString::find(const_pointer str, size_type index, size_type count) const noexcept -> size_type
 {
     check_invariant();
-    JoyUtility::require<JoyUtility::NullPointer>(str != nullptr || count == 0);
-
-    if (index > _size || count > _size - index)
-    {
-        return npos;
-    }
-    for (size_type i = index; i <= _size - count; ++i)
-    {
-        if (compare_bytes(_data + i, count, str, count) == 0)
-        {
-            return i;
-        }
-    }
-    return npos;
+    source_offset(str, count);
+    return JoyUtility::find_bytes(buffer(), _size, str, count, index);
 }
 inline auto JoyString::find(const_pointer str, size_type i) const noexcept -> size_type
 {
     check_invariant();
-    return find(str, i, c_length(str));
+    return JoyUtility::find_bytes(buffer(), _size, str, source_length(str), i);
 }
 inline auto JoyString::find(const JoyString& other, size_type i) const noexcept -> size_type
 {
@@ -587,104 +566,83 @@ inline auto JoyString::rfind(const JoyString& other, size_type index) const noex
     check_invariant();
     other.check_invariant();
 
-    if (other._size > _size)
-    {
-        return npos;
-    }
-    for (size_type i = JoyUtility::min(index, _size - other._size); ; --i)
-    {
-        if (compare_bytes(_data + i, other._size, other._data, other._size) == 0)
-        {
-            return i;
-        }
-        if (i == 0)
-        {
-            return npos;
-        }
-    }
+    return JoyUtility::rfind_bytes(buffer(), _size, other.buffer(), other._size, index);
 }
 inline auto JoyString::rfind(const_pointer str, size_type index) const noexcept -> size_type
 {
     check_invariant();
 
-    const size_type count = c_length(str);
-
-    if (count > _size)
-    {
-        return npos;
-    }
-    for (size_type i = JoyUtility::min(index, _size - count); ; --i)
-    {
-        if (compare_bytes(_data + i, count, str, count) == 0)
-        {
-            return i;
-        }
-        if (i == 0)
-        {
-            return npos;
-        }
-    }
+    return JoyUtility::rfind_bytes(buffer(), _size, str, source_length(str), index);
 }
 inline auto JoyString::rfind(char value, size_type index) const noexcept -> size_type
 {
     check_invariant();
 
-    if (_size == 0)
-    {
-        return npos;
-    }
-
-    for (size_type i = JoyUtility::min(index, _size - 1); ; --i)
-    {
-        if (_data[i] == value)
-        {
-            return i;
-        }
-        if (i == 0)
-        {
-            return npos;
-        }
-    }
+    return JoyUtility::rfind_bytes(buffer(), _size, &value, 1, index);
 }
 inline int JoyString::compare(const JoyString& other) const noexcept
 {
     check_invariant();
     other.check_invariant();
 
-    return compare_bytes(_data, _size, other._data, other._size);
+    return compare_bytes(buffer(), _size, other.buffer(), other._size);
 }
 inline int JoyString::compare(const_pointer str) const noexcept
 {
     check_invariant();
-    return compare_bytes(_data, _size, str, c_length(str));
+    source_offset(str, 1);
+    for (size_type i = 0; i < _size; ++i)
+    {
+        // 내부 널 문자도 원소라서 상대 문자열이 먼저 끝나면 이쪽이 더 김
+        if (!str[i])
+        {
+            return 1;
+        }
+        if (buffer()[i] != str[i])
+        {
+            return static_cast<unsigned char>(buffer()[i]) < static_cast<unsigned char>(str[i]) ? -1 : 1;
+        }
+    }
+    return str[_size] ? -1 : 0;
 }
 inline bool JoyString::starts_with(const JoyString& other) const noexcept
 {
     check_invariant();
     other.check_invariant();
 
-    return other._size <= _size && compare_bytes(_data, other._size, other._data, other._size) == 0;
+    return other._size <= _size && compare_bytes(buffer(), other._size, other.buffer(), other._size) == 0;
 }
 inline bool JoyString::ends_with(const JoyString& other) const noexcept
 {
     check_invariant();
     other.check_invariant();
 
-    return other._size <= _size && compare_bytes(_data + _size - other._size, other._size, other._data, other._size) == 0;
+    return other._size <= _size && compare_bytes(buffer() + _size - other._size, other._size, other.buffer(), other._size) == 0;
 }
 inline bool JoyString::starts_with(const_pointer str) const noexcept
 {
     check_invariant();
 
-    const size_type n = c_length(str);
-    return n <= _size && compare_bytes(_data, n, str, n) == 0;
+    source_offset(str, 1);
+    for (size_type i = 0; i < _size; ++i)
+    {
+        if (!str[i])
+        {
+            return true;
+        }
+        if (buffer()[i] != str[i])
+        {
+            return false;
+        }
+    }
+    return !str[_size];
 }
 inline bool JoyString::ends_with(const_pointer str) const noexcept
 {
     check_invariant();
 
-    const size_type n = c_length(str);
-    return n <= _size && compare_bytes(_data + _size - n, n, str, n) == 0;
+    const size_type n = source_length(str);
+    return n <= _size && compare_bytes(buffer() + _size - n, n, str, n) == 0;
 }
 inline bool JoyString::contains(const JoyString& other) const noexcept
 {
@@ -723,22 +681,22 @@ inline void JoyString::swap(JoyString& other) noexcept
 inline auto JoyString::begin() noexcept -> pointer
 {
     check_invariant();
-    return _data;
+    return buffer();
 }
 inline auto JoyString::end() noexcept -> pointer
 {
     check_invariant();
-    return _data + _size;
+    return buffer() + _size;
 }
 inline auto JoyString::begin() const noexcept -> const_pointer
 {
     check_invariant();
-    return _data;
+    return buffer();
 }
 inline auto JoyString::end() const noexcept -> const_pointer
 {
     check_invariant();
-    return _data + _size;
+    return buffer() + _size;
 }
 inline auto JoyString::cbegin() const noexcept -> const_pointer
 {
@@ -772,25 +730,55 @@ inline bool operator>=(const JoyString& a, const JoyString& b) noexcept
 {
     return !(a < b);
 }
-inline JoyString operator+(JoyString a, const JoyString& b)
+inline JoyString JoyString::join(const_pointer a, size_type an, const_pointer b, size_type bn)
 {
-    a += b; return a;
+    // 최종 길이를 먼저 구하면 왼쪽을 복사한 뒤 재할당할 필요 없음
+    JoyUtility::require<JoyUtility::LengthError>(bn <= max_size() - an);
+    JoyString result;
+    result.reserve(an + bn);
+    pointer dest = result.buffer();
+    JoyUtility::copy_bytes(dest, a, an);
+    JoyUtility::copy_bytes(dest + an, b, bn);
+    result._size = an + bn;
+    dest[result._size] = '\0';
+    return result;
 }
-inline JoyString operator+(JoyString a, const char* b)
+inline JoyString operator+(const JoyString& a, const JoyString& b)
 {
-    a += b; return a;
+    return JoyString::join(a.data(), a.size(), b.data(), b.size());
+}
+inline JoyString operator+(JoyString&& a, const JoyString& b)
+{
+    a += b;
+    return JoyUtility::move(a);
+}
+inline JoyString operator+(const JoyString& a, const char* b)
+{
+    a.check_invariant();
+    return JoyString::join(a.buffer(), a.size(), b, a.source_length(b));
+}
+inline JoyString operator+(JoyString&& a, const char* b)
+{
+    a += b;
+    return JoyUtility::move(a);
 }
 inline JoyString operator+(const char* a, const JoyString& b)
 {
-    JoyString result(a); result += b; return result;
+    b.check_invariant();
+    return JoyString::join(a, b.source_length(a), b.buffer(), b.size());
 }
-inline JoyString operator+(JoyString a, char b)
+inline JoyString operator+(const JoyString& a, char b)
 {
-    a += b; return a;
+    return JoyString::join(a.data(), a.size(), &b, 1);
+}
+inline JoyString operator+(JoyString&& a, char b)
+{
+    a += b;
+    return JoyUtility::move(a);
 }
 inline JoyString operator+(char a, const JoyString& b)
 {
-    JoyString result(1, a); result += b; return result;
+    return JoyString::join(&a, 1, b.data(), b.size());
 }
 
 // --------------------------------------------------------- 반복자 및 기타등등 끝 ---------------------------------------------------------
